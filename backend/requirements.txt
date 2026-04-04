@@ -1,0 +1,6 @@
+flask-sqlalchemy
+flask-cors
+flask-login
+flask-bcrypt
+google-generativeai
+python-dotenv

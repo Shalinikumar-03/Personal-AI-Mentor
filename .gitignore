@@ -1,0 +1,17 @@
+# Environment variables
+.env
+backend/.env
+
+# Python artifacts
+__pycache__/
+backend/__pycache__/
+*.pyc
+
+# Local Database & Instance files
+backend/instance/
+*.db
+instance/
+
+# Browser/OS specific
+.DS_Store
+Thumbs.db
