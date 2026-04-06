@@ -2,6 +2,7 @@ import os
 import json
 import google.generativeai as genai
 from dotenv import load_dotenv
+import hashlib
 
 # Load environment variables
 load_dotenv()
@@ -11,86 +12,367 @@ api_key = os.getenv("GEMINI_API_KEY")
 if api_key:
     genai.configure(api_key=api_key)
 
+# ==============================
+# RESPONSE CACHE - Reduces API calls
+# ==============================
+response_cache = {}
+
+def get_cache_key(user_message, topic):
+    """Generate cache key from message and topic"""
+    key_str = f"{user_message.lower()}:{topic.lower()}"
+    return hashlib.md5(key_str.encode()).hexdigest()
+
+def get_cached_response(cache_key):
+    """Retrieve cached response if exists"""
+    return response_cache.get(cache_key)
+
+def cache_response(cache_key, response):
+    """Store response in cache (limit to 100 entries)"""
+    if len(response_cache) > 100:
+        # Remove oldest entry if cache is full
+        response_cache.pop(next(iter(response_cache)))
+    response_cache[cache_key] = response
+
 def build_system_prompt(topic, memory):
-    """Creates the personalized prompt based on topic and student history."""
-    previous_questions = "\n".join([f"- {q}" for q in memory.get("previous_questions", [])[-20:]]) or "None yet"
-    weak_areas = ", ".join(memory.get("weak_areas", [])) or "None detected"
-    user_level = memory.get("user_level", "beginner")
+    """Creates a MINIMAL system prompt - all logic goes in user message."""
+    return f"""You are a Personal AI Mentor for a B.Tech IT student learning {topic.upper()}.
 
-    return f"""You are a real-time, advanced Personal AI Mentor for a B.Tech IT student.
+KEY RULES:
+1. ANSWER EXACTLY what the user asks
+2. NO generic templates
+3. EVERY question gets a UNIQUE answer
+4. NEVER repeat previous answers
+5. Follow the format specified in the user's question"""
 
-## ⚡ CRITICAL: FRESH RESPONSES ONLY
-You MUST generate a fresh, dynamic response for EVERY user query.
-- NO hardcoded or templated responses
-- NO copying previous answers
 
----
+def detect_question_type(user_message):
+    """
+    Analyzes the user message to determine response type.
+    Returns: 'CODING', 'THEORY', or 'GENERAL'
+    
+    Fallback: If unclear, default to THEORY (safest bet)
+    """
+    message_lower = user_message.lower()
+    
+    # Coding keywords - questions asking for implementation/code
+    coding_keywords = [
+        'code', 'program', 'write', 'implement', 'function', 'algorithm', 
+        'debug', 'error', 'output', 'compile', 'run', 'syntax', 
+        'fibonacci', 'array', 'string', 'loop', 'leetcode', 'problem', 
+        'logic', 'script', 'solve', 'find the', 'calculate', 'reverse',
+        'sort', 'search', 'print', 'input', 'variable', 'class', 'method'
+    ]
+    
+    # Theory keywords - questions asking for explanations/concepts
+    theory_keywords = [
+        'what is', 'define', 'explain', 'concept', 'principle', 'why', 'how',
+        'difference', 'oops', 'inheritance', 'polymorphism', 'encapsulation',
+        'advantages', 'disadvantages', 'features', 'properties', 'abstract',
+        'interface', 'constructor', 'scope', 'this', 'super', 'access',
+        'modifier', 'static', 'final', 'instance', 'class variable'
+    ]
+    
+    coding_score = sum(1 for kw in coding_keywords if kw in message_lower)
+    theory_score = sum(1 for kw in theory_keywords if kw in message_lower)
+    
+    # Classification logic with safe fallback
+    if coding_score > theory_score and coding_score > 0:
+        return 'CODING'
+    elif theory_score > 0:
+        return 'THEORY'
+    elif coding_score > 0:
+        return 'CODING'
+    else:
+        # Default: If no keywords match, check if it looks like a question
+        if any(char in message_lower for char in ['?', 'what', 'how', 'why', 'is', 'are', 'can', 'do']):
+            return 'THEORY'  # Assume theory/explanation for generic questions
+        else:
+            return 'GENERAL'
 
-Current subject: {topic.upper()}
-Student level: {user_level}
-Known weak areas: {weak_areas}
 
----
-
-## 🧠 INPUT TYPE DETECTION
-Classify user input into ONE of:
-1. CODING — wants code, implementation, debugging
-2. THEORY — concept explanation
-3. GENERAL — greeting or off-topic
-
-Then respond using the EXACT matching format below!
-
-## 💻 IF CODING QUESTION
-### 💡 Explanation
-### 🧠 Logic Breakdown
-### 💻 Code (Use ``` format)
-### 🔍 Code Explanation
-### 🚀 Next Step
-
-## 📘 IF THEORY QUESTION
-### 📘 Explanation
-### 🌍 Real-Life Example
-### 🧪 Quiz Time! (Provide exactly 2 fresh UNIQUE questions for the student to think about)
-### 📊 Weakness Insight
-### 🚀 Next Step
-
-## 🚫 ANTI-REPETITION RULE
-These questions have ALREADY been asked — DO NOT repeat or rephrase:
-{previous_questions}
-"""
+def detect_preferred_version(user_message):
+    """
+    Detects if user wants a specific version: SHORT, MEDIUM, or DETAILED
+    Returns: 'SHORT', 'MEDIUM', or 'DETAILED'
+    DEFAULT: 'MEDIUM' (balanced learning)
+    """
+    message_lower = user_message.lower()
+    
+    # Check for SHORT version keywords
+    if any(word in message_lower for word in ['short', 'briefly', 'quick', 'concise', 'tldr', 'summary', 'small']):
+        return 'SHORT'
+    # Check for DETAILED version keywords
+    elif any(word in message_lower for word in ['detailed', 'detail', 'long', 'comprehensive', 'explain in detail', 'full', 'complete']):
+        return 'DETAILED'
+    # Default: return MEDIUM version
+    else:
+        return 'MEDIUM'
 
 
 def get_ai_response(user_message, topic, memory):
     """
-    Main AI engine function.
+    Main AI engine function with DYNAMIC prompt engineering.
     Takes user_message and context, returns structured text response from Gemini.
     """
     try:
-        print(f"[AI Engine] Initializing Gemini for topic: {topic}")
+        # ✅ CHECK CACHE FIRST - If exact Q was asked, return cached answer
+        cache_key = get_cache_key(user_message, topic)
+        cached = get_cached_response(cache_key)
+        if cached:
+            print(f"[AI Engine] ✓ Cache HIT for: '{user_message[:50]}...'")
+            return cached, None
         
-        # 1. Setup model with system instructions
+        print(f"\n[AI Engine] ========== NEW REQUEST ==========")
+        print(f"[AI Engine] User Input: '{user_message}'")
+        print(f"[AI Engine] Topic: {topic}")
+        
+        # Detect question type
+        question_type = detect_question_type(user_message)
+        print(f"[AI Engine] Detected Question Type: {question_type}")
+        
+        # Detect preferred version
+        preferred_version = detect_preferred_version(user_message)
+        print(f"[AI Engine] Preferred Version: {preferred_version}")
+        
+        # Get previous questions for context
+        previous_questions = memory.get("previous_questions", [])[-10:]
+        print(f"[AI Engine] Previous questions in session: {len(previous_questions)}")
+        
+        # Build DYNAMIC prompt based on question type AND version preference
+        dynamic_prompt = build_dynamic_prompt(user_message, question_type, topic, memory, preferred_version)
+        print(f"[AI Engine] Dynamic prompt length: {len(dynamic_prompt)} chars")
+        
+        # Setup model with system instructions
+        print(f"[AI Engine] Initializing Gemini (gemini-2.5-flash)...")
         model = genai.GenerativeModel(
             'gemini-2.5-flash',
             system_instruction=build_system_prompt(topic, memory)
         )
         
-        # 2. Build history format for Gemini
+        # Build history format for Gemini (last 10 exchanges)
         gemini_history = []
         for entry in memory.get("chat_history", [])[-10:]:
             role = "model" if entry["role"] == "assistant" else "user"
             gemini_history.append({"role": role, "parts": [entry["content"]]})
         
-        # 3. Start chat session
-        print("[AI Engine] Sending request to Gemini API...")
-        chat_session = model.start_chat(history=gemini_history)
-        response = chat_session.send_message(user_message)
+        print(f"[AI Engine] Chat history length: {len(gemini_history)} messages")
+        print(f"[AI Engine] Sending request to Gemini API...")
         
-        print("[AI Engine] Successfully received response!")
+        # Start chat session with FULL HISTORY
+        chat_session = model.start_chat(history=gemini_history)
+        
+        # Send the DYNAMIC prompt with user message embedded
+        response = chat_session.send_message(dynamic_prompt)
+        
+        print(f"[AI Engine] ✓ Successfully received response!")
+        print(f"[AI Engine] Response length: {len(response.text)} chars")
+        print(f"[AI Engine] ========== END REQUEST ==========\n")
+        
+        # ✅ CACHE THE RESPONSE
+        cache_response(cache_key, response.text)
+        
         return response.text, None
 
     except Exception as e:
         print(f"[AI Engine Error] {str(e)}")
+        import traceback
+        traceback.print_exc()
         return None, str(e)
+
+
+def build_dynamic_prompt(user_message, question_type, topic, memory, preferred_version='ALL'):
+    """
+    Builds a FORCEFUL, question-specific prompt with VERSION PREFERENCE support.
+    If user specifies SHORT/MEDIUM/DETAILED, returns only that version.
+    Otherwise returns all 3 versions.
+    """
+    previous_qs = "\n".join([f"- {q}" for q in memory.get("previous_questions", [])[-5:]]) if memory.get("previous_questions") else "None"
+    
+    # Adjust instructions based on version preference
+    if preferred_version == 'SHORT':
+        version_instruction = "User requested: SHORT VERSION ONLY"
+    elif preferred_version == 'MEDIUM':
+        version_instruction = "User requested: MEDIUM VERSION ONLY"
+    elif preferred_version == 'DETAILED':
+        version_instruction = "User requested: DETAILED VERSION ONLY"
+    else:  # ALL
+        version_instruction = "Provide ALL 3 VERSIONS: SHORT, MEDIUM, and DETAILED"
+
+    if question_type == 'CODING':
+        if preferred_version == 'SHORT':
+            return f"""
+{version_instruction}
+
+QUESTION: {user_message}
+
+PROVIDE SHORT ANSWER:
+- 2-3 sentences explaining what to do
+- 5-10 line simple code solution
+
+ANSWER:
+"""
+        elif preferred_version == 'MEDIUM':
+            return f"""
+{version_instruction}
+
+QUESTION: {user_message}
+
+PROVIDE MEDIUM ANSWER:
+- 1 paragraph explaining the approach
+- 20-30 line code with comments
+- 1 example with input/output
+
+ANSWER:
+"""
+        elif preferred_version == 'DETAILED':
+            return f"""
+{version_instruction}
+
+QUESTION: {user_message}
+
+PROVIDE DETAILED ANSWER:
+- Step-by-step logic explanation
+- Complete code with detailed comments
+- 2-3 examples with outputs
+- Time and space complexity
+- Alternative approaches
+
+ANSWER:
+"""
+        else:  # ALL
+            return f"""
+{version_instruction}
+
+QUESTION: {user_message}
+
+PROVIDE ALL 3 VERSIONS:
+📌 SHORT: 5-10 line code + 2-3 sentences
+📖 MEDIUM: 20-30 line code + 1 paragraph + 1 example
+📚 DETAILED: Complete code + 2-3 examples + complexity + alternatives
+
+ANSWER:
+📌 SHORT VERSION:
+
+📖 MEDIUM VERSION:
+
+📚 DETAILED VERSION:
+"""
+
+    elif question_type == 'THEORY':
+        if preferred_version == 'SHORT':
+            return f"""
+{version_instruction}
+
+QUESTION: {user_message}
+
+PROVIDE SHORT ANSWER:
+- Direct definition (1-2 sentences)
+- 1 key concept
+
+ANSWER:
+"""
+        elif preferred_version == 'MEDIUM':
+            return f"""
+{version_instruction}
+
+QUESTION: {user_message}
+
+PROVIDE MEDIUM ANSWER:
+- Clear definition (1 paragraph)
+- 1 real-world analogy
+- 3-4 key bullet points
+
+ANSWER:
+"""
+        elif preferred_version == 'DETAILED':
+            return f"""
+{version_instruction}
+
+QUESTION: {user_message}
+
+PROVIDE DETAILED ANSWER:
+- Comprehensive definition
+- 2-3 real-world examples
+- 5-6 key characteristics
+- Related concepts
+- 2 practice questions
+
+ANSWER:
+"""
+        else:  # ALL
+            return f"""
+{version_instruction}
+
+QUESTION: {user_message}
+
+PROVIDE ALL 3 VERSIONS:
+📌 SHORT: Definition (1-2 sentences) + 1 concept
+📖 MEDIUM: Definition + 1 analogy + 3-4 key points
+📚 DETAILED: Full definition + 2-3 examples + 5-6 points + concepts + 2 questions
+
+ANSWER:
+📌 SHORT VERSION:
+
+📖 MEDIUM VERSION:
+
+📚 DETAILED VERSION:
+"""
+
+    else:  # GENERAL
+        if preferred_version == 'SHORT':
+            return f"""
+{version_instruction}
+
+QUESTION: {user_message}
+
+PROVIDE SHORT ANSWER:
+- Direct answer (1-2 sentences max)
+
+ANSWER:
+"""
+        elif preferred_version == 'MEDIUM':
+            return f"""
+{version_instruction}
+
+QUESTION: {user_message}
+
+PROVIDE MEDIUM ANSWER:
+- Expanded answer (1 paragraph)
+- 1 example or reference
+
+ANSWER:
+"""
+        elif preferred_version == 'DETAILED':
+            return f"""
+{version_instruction}
+
+QUESTION: {user_message}
+
+PROVIDE DETAILED ANSWER:
+- Comprehensive answer (2-3 paragraphs)
+- Multiple examples/references
+- Practical applications
+
+ANSWER:
+"""
+        else:  # ALL
+            return f"""
+{version_instruction}
+
+QUESTION: {user_message}
+
+PROVIDE ALL 3 VERSIONS:
+📌 SHORT: Direct answer (1-2 sentences)
+📖 MEDIUM: Expanded answer (1 paragraph) + 1 example
+📚 DETAILED: Comprehensive (2-3 paragraphs) + multiple examples + applications
+
+ANSWER:
+📌 SHORT VERSION:
+
+📖 MEDIUM VERSION:
+
+📚 DETAILED VERSION:
+"""
 
 
 import random
@@ -131,7 +413,11 @@ def generate_quiz_content(topic, level, previous_questions, retries=2):
     topic_focus = random.choice(subtopics.get(topic.lower(), ["Fundamentals", "Problem Solving"]))
     
     base_prompt = f"""Generate EXACTLY 5 high-quality, diverse multiple-choice questions for {topic.upper()} specifically focusing on {topic_focus}.
-Current Level: {level}.
+Requested Difficulty: {level.upper()}. 
+- Easy: Foundational concepts, basic syntax, and simple definitions.
+- Medium: Application of concepts, intermediate logical problems, and core features.
+- Hard: Complex scenarios, advanced features, optimization, and deep understanding of internals.
+
 Entropy Seed: {seed}
 
 ## ⚡ ANTI-REPETITION PROTOCOL

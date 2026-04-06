@@ -69,14 +69,44 @@ def chat():
         stats = get_user_stats(session_id)
         update_streak_and_activity(stats)
         
+        # Ensure previous_questions is populated from chat history if empty
+        if not memory.get("previous_questions") and memory.get("chat_history"):
+            # Extract user messages from chat history as previously asked questions
+            memory["previous_questions"] = [
+                entry["content"] for entry in memory["chat_history"] 
+                if entry.get("role") == "user"
+            ][-50:]
+        
         ai_reply, error = get_ai_response(user_message, topic, memory)
         if error or not ai_reply:
-            return jsonify({"success": False, "reply": None, "use_local": True, "error": str(error)}), 503
+            # ✅ BETTER ERROR MESSAGES
+            error_msg = str(error).lower()
+            if "api_key" in error_msg or "api key" in error_msg:
+                user_error = "🔑 **API Configuration Error**: Gemini API key is not set or invalid. Please check your `.env` file and restart the server."
+            elif "rate_limit" in error_msg or "quota" in error_msg:
+                user_error = "⏳ **Rate Limit Reached**: Too many requests to Gemini API. Please wait a moment and try again."
+            elif "network" in error_msg or "connection" in error_msg:
+                user_error = "🌐 **Network Error**: Unable to connect to Gemini API. Check your internet connection."
+            elif "timeout" in error_msg:
+                user_error = "⚠️ **Request Timeout**: The AI took too long to respond. Please try again."
+            else:
+                user_error = "❌ **AI Error**: Unable to process your request. Please try again or rephrase your question."
+            
+            return jsonify({"success": False, "reply": user_error, "use_local": True, "error": str(error)}), 503
 
         # Memory Update
         memory["chat_history"].append({"role": "user", "content": user_message})
         memory["chat_history"].append({"role": "assistant", "content": ai_reply})
         memory["chat_history"] = memory["chat_history"][-30:]
+        
+        # Track previous questions to prevent AI from repeating answers
+        previous_questions = memory.get("previous_questions", [])
+        previous_questions.append(user_message)
+        memory["previous_questions"] = previous_questions[-50:]  # Keep last 50 questions
+        
+        # Simple progress tracking (counting interactions)
+        memory["progress_count"] = memory.get("progress_count", 0) + 1
+        
         save_memory(session_id, topic, memory)
         
         # Stats Update
@@ -90,16 +120,19 @@ def chat():
         return jsonify({"success": True, "reply": ai_reply, "meta": {"level": (stats.xp // 100) + 1, "xp": stats.xp}})
 
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+        # ✅ BETTER ERROR HANDLING
+        print(f"[API Error] Chat endpoint error: {str(e)}")
+        return jsonify({"success": False, "error": "⚠️ Server error. Please try again."}), 500
 
 @app.route("/api/quiz", methods=["POST"])
 def generate_quiz():
     data = request.json
     topic = data.get("topic", "java")
+    difficulty = data.get("difficulty", "easy")
     session_id = data.get("session_id", "default_user")
     
     memory = get_or_create_memory(session_id, topic)
-    quiz_data, err = generate_quiz_content(topic, memory["user_level"], memory["previous_questions"])
+    quiz_data, err = generate_quiz_content(topic, difficulty, memory["previous_questions"])
     
     if err or not quiz_data:
         return jsonify({"success": False, "error": err}), 500
@@ -138,6 +171,208 @@ def save_score():
     db.session.commit()
     
     return jsonify({"success": True})
+
+@app.route("/api/export-chat", methods=["POST"])
+def export_chat():
+    """
+    ✅ NEW FEATURE: Export chat history as TXT or JSON
+    User can download their entire conversation with the AI
+    """
+    try:
+        data = request.json
+        topic = data.get("topic", "java")
+        session_id = data.get("session_id", "default_user")
+        export_format = data.get("format", "txt")  # "txt" or "json"
+        
+        memory = get_or_create_memory(session_id, topic)
+        chat_history = memory.get("chat_history", [])
+        
+        if not chat_history:
+            return jsonify({"success": False, "error": "No chat history to export"}), 400
+        
+        if export_format == "json":
+            # Export as JSON
+            export_data = {
+                "topic": topic,
+                "session_id": session_id,
+                "exported_at": datetime.datetime.now().isoformat(),
+                "messages": chat_history
+            }
+            content = json.dumps(export_data, indent=2)
+            filename = f"chat_{topic}_{session_id}.json"
+            
+        else:  # txt format (default)
+            # Export as readable TXT
+            lines = [
+                f"=== AI Mentor Chat Export ===",
+                f"Topic: {topic.upper()}",
+                f"Exported: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+                f"Messages: {len(chat_history)}",
+                f"{'=' * 40}\n"
+            ]
+            
+            for i, msg in enumerate(chat_history, 1):
+                role = "You" if msg.get("role") == "user" else "AI Mentor"
+                content_text = msg.get("content", "")
+                lines.append(f"\n[{i}] {role}:")
+                lines.append(content_text)
+                lines.append("-" * 40)
+            
+            content = "\n".join(lines)
+            filename = f"chat_{topic}_{session_id}.txt"
+        
+        return jsonify({
+            "success": True,
+            "content": content,
+            "filename": filename,
+            "format": export_format
+        })
+        
+    except Exception as e:
+        print(f"[Export Error] {str(e)}")
+        return jsonify({"success": False, "error": "Failed to export chat"}), 500
+
+# --- SEARCH CHAT HISTORY ---
+@app.route("/api/search", methods=["GET"])
+def search_chat():
+    try:
+        query = request.args.get("q", "").strip().lower()
+        topic = request.args.get("topic", "java")
+        session_id = request.args.get("session_id", "default_user")
+        
+        if not query or len(query) < 2:
+            return jsonify({"success": False, "message": "Query too short (min 2 chars)"}), 400
+        
+        memory = get_or_create_memory(session_id, topic)
+        chat_history = memory.get("chat_history", [])
+        
+        # ✅ SEARCH: Find matching messages (user questions + AI answers)
+        results = []
+        for i, msg in enumerate(chat_history):
+            content = msg.get("content", "").lower()
+            if query in content:
+                results.append({
+                    "index": i,
+                    "role": msg.get("role"),
+                    "content": msg.get("content"),
+                    "match_position": content.find(query)
+                })
+        
+        return jsonify({
+            "success": True,
+            "query": query,
+            "matches_found": len(results),
+            "results": results[:20]  # Limit to 20 results
+        })
+    
+    except Exception as e:
+        print(f"[Search Error] {str(e)}")
+        return jsonify({"success": False, "error": "Search failed"}), 500
+
+
+# --- BOOKMARK MANAGEMENT ---
+bookmarks_storage = {}  # {session_id: {message_index: timestamp}}
+
+@app.route("/api/bookmarks", methods=["POST"])
+def manage_bookmarks():
+    try:
+        data = request.json
+        action = data.get("action", "add")  # add or remove
+        message_index = data.get("message_index")
+        topic = data.get("topic", "java")
+        session_id = data.get("session_id", "default_user")
+        
+        if session_id not in bookmarks_storage:
+            bookmarks_storage[session_id] = {}
+        
+        if action == "add":
+            bookmarks_storage[session_id][str(message_index)] = datetime.datetime.now().isoformat()
+            return jsonify({"success": True, "action": "bookmarked", "message_index": message_index})
+        
+        elif action == "remove":
+            bookmarks_storage[session_id].pop(str(message_index), None)
+            return jsonify({"success": True, "action": "unbookmarked", "message_index": message_index})
+        
+        else:
+            return jsonify({"success": False, "error": "Invalid action"}), 400
+    
+    except Exception as e:
+        print(f"[Bookmark Error] {str(e)}")
+        return jsonify({"success": False, "error": "Bookmark operation failed"}), 500
+
+
+@app.route("/api/bookmarks", methods=["GET"])
+def get_bookmarks():
+    try:
+        topic = request.args.get("topic", "java")
+        session_id = request.args.get("session_id", "default_user")
+        
+        memory = get_or_create_memory(session_id, topic)
+        chat_history = memory.get("chat_history", [])
+        
+        bookmarked_indices = bookmarks_storage.get(session_id, {})
+        bookmarked_messages = []
+        
+        for idx_str, timestamp in bookmarked_indices.items():
+            idx = int(idx_str)
+            if idx < len(chat_history):
+                bookmarked_messages.append({
+                    "index": idx,
+                    "message": chat_history[idx],
+                    "bookmarked_at": timestamp
+                })
+        
+        return jsonify({
+            "success": True,
+            "total_bookmarks": len(bookmarked_messages),
+            "bookmarks": bookmarked_messages
+        })
+    
+    except Exception as e:
+        print(f"[Get Bookmarks Error] {str(e)}")
+        return jsonify({"success": False, "error": "Failed to retrieve bookmarks"}), 500
+
+
+# --- CHAT STATISTICS ---
+@app.route("/api/stats/detailed", methods=["GET"])
+def detailed_stats():
+    try:
+        topic = request.args.get("topic", "java")
+        session_id = request.args.get("session_id", "default_user")
+        
+        memory = get_or_create_memory(session_id, topic)
+        chat_history = memory.get("chat_history", [])
+        stats = get_user_stats(session_id)
+        
+        # ✅ Calculate stats
+        user_messages = [m for m in chat_history if m.get("role") == "user"]
+        ai_messages = [m for m in chat_history if m.get("role") == "assistant"]
+        
+        total_chars = sum(len(m.get("content", "")) for m in chat_history)
+        avg_question_length = sum(len(m.get("content", "")) for m in user_messages) / len(user_messages) if user_messages else 0
+        avg_answer_length = sum(len(m.get("content", "")) for m in ai_messages) / len(ai_messages) if ai_messages else 0
+        
+        return jsonify({
+            "success": True,
+            "topic": topic,
+            "session_stats": {
+                "total_interactions": len(user_messages),
+                "user_questions": len(user_messages),
+                "ai_responses": len(ai_messages),
+                "total_characters": int(total_chars),
+                "avg_question_length": int(avg_question_length),
+                "avg_answer_length": int(avg_answer_length)
+            },
+            "user_level": memory.get("user_level", "beginner"),
+            "bookmarks_count": len(bookmarks_storage.get(session_id, {})),
+            "xp": stats.xp,
+            "streak": stats.streak
+        })
+    
+    except Exception as e:
+        print(f"[Stats Error] {str(e)}")
+        return jsonify({"success": False, "error": "Failed to calculate stats"}), 500
+
 
 @app.route("/api/health")
 def health():

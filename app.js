@@ -69,6 +69,8 @@ function getSessionId() {
 
 let state = {
   sessionId: getSessionId(),
+  isLoggedIn: false,
+  userName: '',
   currentView: 'welcome',
   currentTopic: null,
   chatHistory: {},
@@ -81,18 +83,83 @@ let state = {
 };
 
 let isRunning = false;
+let quizState = { topic: null, questions: [], current: 0, score: 0, total: 0, wrongSubtopics: [] };
 
 // Load state
 function loadState() {
   try {
     const saved = localStorage.getItem('aiMentorState');
     if (saved) state = { ...state, ...JSON.parse(saved) };
+    
+    if (state.isLoggedIn) {
+      document.getElementById('view-login').style.display = 'none';
+      document.getElementById('sidebar').style.display = 'flex';
+      document.getElementById('main-content').style.display = 'block';
+      const sideToggle = document.getElementById('sidebar-toggle');
+      if (sideToggle) sideToggle.style.display = 'flex';
+      updateUserUI();
+      switchView(state.currentView || 'welcome');
+    } else {
+      document.getElementById('view-login').style.display = 'flex';
+      document.getElementById('sidebar').style.display = 'none';
+      document.getElementById('main-content').style.display = 'none';
+      const sideToggle = document.getElementById('sidebar-toggle');
+      if (sideToggle) sideToggle.style.display = 'none';
+    }
   } catch(e) {}
 }
 
 function saveState() {
   try { localStorage.setItem('aiMentorState', JSON.stringify(state)); } catch(e) {}
 }
+
+function handleLogin() {
+  const nameInput = document.getElementById('login-username');
+  const name = nameInput.value.trim();
+  if (!name) return;
+  
+  state.userName = name;
+  state.isLoggedIn = true;
+  saveState();
+  
+  updateUserUI();
+  
+  // Dynamic transition
+  const loginView = document.getElementById('view-login');
+  loginView.classList.add('hidden');
+  
+  setTimeout(() => {
+    loginView.style.display = 'none';
+    document.getElementById('sidebar').style.display = 'flex';
+    document.getElementById('main-content').style.display = 'block';
+    const sideToggle = document.getElementById('sidebar-toggle');
+    if (sideToggle) sideToggle.style.display = 'flex';
+    switchView('welcome');
+  }, 600);
+}
+
+function updateUserUI() {
+  if (!state.isLoggedIn) return;
+  const name = state.userName || 'Student';
+  const headerName = document.getElementById('header-user-name');
+  const sidebarName = document.getElementById('sidebar-user-name');
+  const sidebarAvatar = document.getElementById('sidebar-user-avatar');
+  
+  if (headerName) headerName.textContent = name;
+  if (sidebarName) sidebarName.textContent = name;
+  if (sidebarAvatar) sidebarAvatar.textContent = name.charAt(0).toUpperCase();
+}
+
+function handleLogout() {
+  state.isLoggedIn = false;
+  state.userName = '';
+  localStorage.removeItem('aiMentorState');
+  location.reload();
+}
+
+// Make functions global
+window.handleLogin = handleLogin;
+window.handleLogout = handleLogout;
 
 // ==============================
 // INITIALIZATION
@@ -230,16 +297,31 @@ function bindEvents() {
   });
 
   // Quiz buttons
+  document.querySelectorAll('.difficulty-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.difficulty-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    });
+  });
+
   document.querySelectorAll('.quiz-subject-btn').forEach(btn => {
     btn.addEventListener('click', () => startQuiz(btn.dataset.quizTopic));
   });
   document.getElementById('quiz-retry-btn').addEventListener('click', resetQuiz);
   document.getElementById('quiz-next-btn').addEventListener('click', nextQuizQuestion);
 
-  // Sidebar toggle
-  document.getElementById('sidebar-toggle').addEventListener('click', () => {
-    document.getElementById('sidebar').classList.toggle('open');
-  });
+  // Unified Sidebar Toggle (handles both mobile open and desktop collapse)
+  const sidebarControl = document.getElementById('sidebar-toggle');
+  if (sidebarControl) {
+    sidebarControl.addEventListener('click', () => {
+      const sidebar = document.getElementById('sidebar');
+      if (window.innerWidth <= 768) {
+        sidebar.classList.toggle('open');
+      } else {
+        sidebar.classList.toggle('collapsed');
+      }
+    });
+  }
 }
 
 function setActiveNav(el) {
@@ -558,21 +640,25 @@ const QUIZ_BANKS = {
 };
 
 async function startQuiz(topic) {
+  // Get selected difficulty
+  const diffBtn = document.querySelector('.difficulty-btn.active');
+  const difficulty = diffBtn ? diffBtn.dataset.difficulty : 'easy';
+
   // Reset state and show loading
-  quizState = { topic, questions: [], current: 0, score: 0, total: 0, wrongSubtopics: [] };
+  quizState = { topic, difficulty, questions: [], current: 0, score: 0, total: 0, wrongSubtopics: [] };
   document.getElementById('quiz-setup').style.display = 'none';
   const qContainer = document.getElementById('quiz-active');
   const qTitle = document.getElementById('quiz-question');
   
   qContainer.style.display = 'block';
-  qTitle.textContent = "🧠 AI is generating your unique quiz...";
+  qTitle.textContent = `🧠 AI is generating your ${difficulty} quiz...`;
   document.getElementById('quiz-options').innerHTML = '';
 
   try {
     const res = await fetch(`${API_BASE}/api/quiz`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ topic, session_id: state.sessionId })
+      body: JSON.stringify({ topic, difficulty, session_id: state.sessionId })
     });
     const data = await res.json();
     
@@ -746,3 +832,52 @@ function initVoiceInput() {
 
 // Make selectAnswer global
 window.selectAnswer = selectAnswer;
+
+// ==============================
+// DARK/LIGHT MODE THEME TOGGLE
+// ==============================
+function initTheme() {
+  // Check if user has a saved theme preference
+  const savedTheme = localStorage.getItem('aiMentorTheme') || 'dark';
+  setTheme(savedTheme);
+  updateThemeToggleIcon(savedTheme);
+}
+
+function setTheme(theme) {
+  if (theme === 'light') {
+    document.documentElement.setAttribute('data-theme', 'light');
+    localStorage.setItem('aiMentorTheme', 'light');
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+    localStorage.setItem('aiMentorTheme', 'dark');
+  }
+}
+
+function toggleTheme() {
+  const currentTheme = localStorage.getItem('aiMentorTheme') || 'dark';
+  const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
+  setTheme(newTheme);
+  updateThemeToggleIcon(newTheme);
+}
+
+function updateThemeToggleIcon(theme) {
+  const sunIcon = document.querySelector('#theme-toggle .icon-sun');
+  const moonIcon = document.querySelector('#theme-toggle .icon-moon');
+  
+  if (sunIcon && moonIcon) {
+    if (theme === 'light') {
+      // Light mode: show moon icon
+      sunIcon.style.display = 'none';
+      moonIcon.style.display = 'block';
+    } else {
+      // Dark mode: show sun icon
+      sunIcon.style.display = 'block';
+      moonIcon.style.display = 'none';
+    }
+  }
+}
+
+// Initialize theme on page load
+window.addEventListener('DOMContentLoaded', () => {
+  initTheme();
+});
