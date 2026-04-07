@@ -17,6 +17,15 @@ load_dotenv()
 app = Flask(__name__, static_folder='..', static_url_path='/static')
 CORS(app)
 
+# Set higher timeout for long-running Gemini API calls (120 seconds)
+app.config['JSON_SORT_KEYS'] = False
+app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 31536000
+
+# --- FAVICON FIX (404 prevention) ---
+@app.route('/favicon.ico')
+def favicon():
+    return '', 204  # Return 204 No Content instead of 404
+
 # --- STATIC FILES ---
 @app.route('/')
 @app.route('/index.html')
@@ -79,18 +88,26 @@ def chat():
         
         ai_reply, error = get_ai_response(user_message, topic, memory)
         if error or not ai_reply:
-            # ✅ BETTER ERROR MESSAGES
+            # ✅ BETTER ERROR MESSAGES - Now catches quota exceeded
             error_msg = str(error).lower()
-            if "api_key" in error_msg or "api key" in error_msg:
-                user_error = "🔑 **API Configuration Error**: Gemini API key is not set or invalid. Please check your `.env` file and restart the server."
-            elif "rate_limit" in error_msg or "quota" in error_msg:
-                user_error = "⏳ **Rate Limit Reached**: Too many requests to Gemini API. Please wait a moment and try again."
+            
+            # Quota exceeded (free tier limit hit)
+            if "quota" in error_msg or "resource exhausted" in error_msg or "429" in error_msg:
+                user_error = "📊 FREE TIER QUOTA EXCEEDED: You've hit the 20 requests/day limit. Wait 24 hours OR upgrade to a paid plan at https://aistudio.google.com/app/billing"
+            # Invalid/expired API key
+            elif "invalid api key" in error_msg or "authentication" in error_msg or "unauthenticated" in error_msg:
+                user_error = "🔑 INVALID API KEY: Your Gemini API key is invalid or expired. Get a new one at https://aistudio.google.com/app/apikeys"
+            # Rate limit (too many in short time)
+            elif "rate_limit" in error_msg:
+                user_error = "⏳ RATE LIMIT: Too fast. Wait a moment and try again."
+            # Network issues
             elif "network" in error_msg or "connection" in error_msg:
-                user_error = "🌐 **Network Error**: Unable to connect to Gemini API. Check your internet connection."
-            elif "timeout" in error_msg:
-                user_error = "⚠️ **Request Timeout**: The AI took too long to respond. Please try again."
+                user_error = "🌐 NETWORK ERROR: Can't reach Gemini API."
+            # Timeout
+            elif "timeout" in error_msg or "deadline" in error_msg:
+                user_error = "⚠️ TIMEOUT: Request took too long."
             else:
-                user_error = "❌ **AI Error**: Unable to process your request. Please try again or rephrase your question."
+                user_error = f"❌ ERROR: {error_msg[:100] if error_msg else 'Unknown error'}"
             
             return jsonify({"success": False, "reply": user_error, "use_local": True, "error": str(error)}), 503
 

@@ -241,6 +241,15 @@
               </div>
             </div>
             <div class="chat-header-actions">
+              <button id="btn-search" class="icon-btn" title="Search Chat">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.35-4.35"></path></svg>
+              </button>
+              <button id="btn-bookmarks" class="icon-btn" title="View Bookmarks">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h10l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
+              </button>
+              <button id="btn-stats" class="icon-btn" title="View Stats">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+              </button>
               <button id="btn-clear-chat" class="icon-btn" title="Clear Chat">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6h14z"/></svg>
               </button>
@@ -270,6 +279,50 @@
               <span>Press <kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for new line</span>
             </div>
           </div>
+
+        <!-- Search Modal -->
+        <div id="search-modal" class="modal" style="display: none;">
+          <div class="modal-content">
+            <div class="modal-header">
+              <h3>🔍 Search Chat History</h3>
+              <button class="modal-close" onclick="closeSearchModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+              <input type="text" id="search-input" class="search-input" placeholder="Search for a keyword..." />
+              <button onclick="performSearch()" class="btn-primary">Search</button>
+              <div id="search-results" class="search-results"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bookmarks Modal -->
+        <div id="bookmarks-modal" class="modal" style="display: none;">
+          <div class="modal-content">
+            <div class="modal-header">
+              <h3>📌 Bookmarked Messages</h3>
+              <button class="modal-close" onclick="closeBookmarksModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+              <div id="bookmarks-list" class="bookmarks-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Stats Modal -->
+        <div id="stats-modal" class="modal" style="display: none;">
+          <div class="modal-content">
+            <div class="modal-header">
+              <h3>📊 Chat Statistics</h3>
+              <button class="modal-close" onclick="closeStatsModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+              <div id="stats-display" class="stats-display"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Modal Overlay -->
+        <div id="modal-overlay" class="modal-overlay" onclick="closeAllModals()" style="display: none;"></div>
         </div>
       </section>
 

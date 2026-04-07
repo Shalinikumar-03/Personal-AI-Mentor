@@ -9,13 +9,20 @@ load_dotenv()
 
 # Configure Gemini
 api_key = os.getenv("GEMINI_API_KEY")
+print(f"[AI Engine Init] API Key loaded: {bool(api_key)}")
 if api_key:
+    print(f"[AI Engine Init] API Key (first 10 chars): {api_key[:10]}...")
+    # Validate API key format (should start with 'AIza')
+    if not api_key.startswith('AIza'):
+        print("[AI Engine Init] ⚠️  WARNING: API key doesn't look valid (doesn't start with 'AIza')")
     genai.configure(api_key=api_key)
+else:
+    print("[AI Engine Init] ❌ ERROR: No API key found in .env!")
 
 # ==============================
-# RESPONSE CACHE - Reduces API calls
+# RESPONSE CACHE - Reduces API calls (cleared on restart)
 # ==============================
-response_cache = {}
+response_cache = {}  # Fresh cache on every restart
 
 def get_cache_key(user_message, topic):
     """Generate cache key from message and topic"""
@@ -34,15 +41,11 @@ def cache_response(cache_key, response):
     response_cache[cache_key] = response
 
 def build_system_prompt(topic, memory):
-    """Creates a MINIMAL system prompt - all logic goes in user message."""
-    return f"""You are a Personal AI Mentor for a B.Tech IT student learning {topic.upper()}.
-
-KEY RULES:
-1. ANSWER EXACTLY what the user asks
-2. NO generic templates
-3. EVERY question gets a UNIQUE answer
-4. NEVER repeat previous answers
-5. Follow the format specified in the user's question"""
+    """Creates a STRICT system prompt - NO FORMATTING, NO TEMPLATES"""
+    return f"""You are a tutor for {topic.upper()}. 
+Answer questions ONLY with plain text.
+NO headers, emojis, bullet points, or markdown.
+Use simple paragraphs only."""
 
 
 def detect_question_type(user_message):
@@ -115,16 +118,12 @@ def get_ai_response(user_message, topic, memory):
     Takes user_message and context, returns structured text response from Gemini.
     """
     try:
-        # ✅ CHECK CACHE FIRST - If exact Q was asked, return cached answer
-        cache_key = get_cache_key(user_message, topic)
-        cached = get_cached_response(cache_key)
-        if cached:
-            print(f"[AI Engine] ✓ Cache HIT for: '{user_message[:50]}...'")
-            return cached, None
-        
         print(f"\n[AI Engine] ========== NEW REQUEST ==========")
         print(f"[AI Engine] User Input: '{user_message}'")
         print(f"[AI Engine] Topic: {topic}")
+        
+        # ⚠️ CACHING DISABLED - Each question gets fresh response
+        # (Caching was causing duplicate responses for different questions)
         
         # Detect question type
         question_type = detect_question_type(user_message)
@@ -168,211 +167,25 @@ def get_ai_response(user_message, topic, memory):
         print(f"[AI Engine] Response length: {len(response.text)} chars")
         print(f"[AI Engine] ========== END REQUEST ==========\n")
         
-        # ✅ CACHE THE RESPONSE
-        cache_response(cache_key, response.text)
-        
         return response.text, None
 
     except Exception as e:
-        print(f"[AI Engine Error] {str(e)}")
+        error_str = str(e)
+        print(f"[AI Engine Error] {error_str}")
         import traceback
         traceback.print_exc()
-        return None, str(e)
+        
+        # Return detailed error for debugging
+        return None, f"API_ERROR: {error_str}"
 
 
 def build_dynamic_prompt(user_message, question_type, topic, memory, preferred_version='ALL'):
-    """
-    Builds a FORCEFUL, question-specific prompt with VERSION PREFERENCE support.
-    If user specifies SHORT/MEDIUM/DETAILED, returns only that version.
-    Otherwise returns all 3 versions.
-    """
-    previous_qs = "\n".join([f"- {q}" for q in memory.get("previous_questions", [])[-5:]]) if memory.get("previous_questions") else "None"
-    
-    # Adjust instructions based on version preference
-    if preferred_version == 'SHORT':
-        version_instruction = "User requested: SHORT VERSION ONLY"
-    elif preferred_version == 'MEDIUM':
-        version_instruction = "User requested: MEDIUM VERSION ONLY"
-    elif preferred_version == 'DETAILED':
-        version_instruction = "User requested: DETAILED VERSION ONLY"
-    else:  # ALL
-        version_instruction = "Provide ALL 3 VERSIONS: SHORT, MEDIUM, and DETAILED"
+    """Simple prompt: just ask for plain text answer with NO formatting."""
+    return f"""Answer this question ONLY in plain text. NO headers, NO bullets, NO emojis, NO markdown.
 
-    if question_type == 'CODING':
-        if preferred_version == 'SHORT':
-            return f"""
-{version_instruction}
+Question: {user_message}
 
-QUESTION: {user_message}
-
-PROVIDE SHORT ANSWER:
-- 2-3 sentences explaining what to do
-- 5-10 line simple code solution
-
-ANSWER:
-"""
-        elif preferred_version == 'MEDIUM':
-            return f"""
-{version_instruction}
-
-QUESTION: {user_message}
-
-PROVIDE MEDIUM ANSWER:
-- 1 paragraph explaining the approach
-- 20-30 line code with comments
-- 1 example with input/output
-
-ANSWER:
-"""
-        elif preferred_version == 'DETAILED':
-            return f"""
-{version_instruction}
-
-QUESTION: {user_message}
-
-PROVIDE DETAILED ANSWER:
-- Step-by-step logic explanation
-- Complete code with detailed comments
-- 2-3 examples with outputs
-- Time and space complexity
-- Alternative approaches
-
-ANSWER:
-"""
-        else:  # ALL
-            return f"""
-{version_instruction}
-
-QUESTION: {user_message}
-
-PROVIDE ALL 3 VERSIONS:
-📌 SHORT: 5-10 line code + 2-3 sentences
-📖 MEDIUM: 20-30 line code + 1 paragraph + 1 example
-📚 DETAILED: Complete code + 2-3 examples + complexity + alternatives
-
-ANSWER:
-📌 SHORT VERSION:
-
-📖 MEDIUM VERSION:
-
-📚 DETAILED VERSION:
-"""
-
-    elif question_type == 'THEORY':
-        if preferred_version == 'SHORT':
-            return f"""
-{version_instruction}
-
-QUESTION: {user_message}
-
-PROVIDE SHORT ANSWER:
-- Direct definition (1-2 sentences)
-- 1 key concept
-
-ANSWER:
-"""
-        elif preferred_version == 'MEDIUM':
-            return f"""
-{version_instruction}
-
-QUESTION: {user_message}
-
-PROVIDE MEDIUM ANSWER:
-- Clear definition (1 paragraph)
-- 1 real-world analogy
-- 3-4 key bullet points
-
-ANSWER:
-"""
-        elif preferred_version == 'DETAILED':
-            return f"""
-{version_instruction}
-
-QUESTION: {user_message}
-
-PROVIDE DETAILED ANSWER:
-- Comprehensive definition
-- 2-3 real-world examples
-- 5-6 key characteristics
-- Related concepts
-- 2 practice questions
-
-ANSWER:
-"""
-        else:  # ALL
-            return f"""
-{version_instruction}
-
-QUESTION: {user_message}
-
-PROVIDE ALL 3 VERSIONS:
-📌 SHORT: Definition (1-2 sentences) + 1 concept
-📖 MEDIUM: Definition + 1 analogy + 3-4 key points
-📚 DETAILED: Full definition + 2-3 examples + 5-6 points + concepts + 2 questions
-
-ANSWER:
-📌 SHORT VERSION:
-
-📖 MEDIUM VERSION:
-
-📚 DETAILED VERSION:
-"""
-
-    else:  # GENERAL
-        if preferred_version == 'SHORT':
-            return f"""
-{version_instruction}
-
-QUESTION: {user_message}
-
-PROVIDE SHORT ANSWER:
-- Direct answer (1-2 sentences max)
-
-ANSWER:
-"""
-        elif preferred_version == 'MEDIUM':
-            return f"""
-{version_instruction}
-
-QUESTION: {user_message}
-
-PROVIDE MEDIUM ANSWER:
-- Expanded answer (1 paragraph)
-- 1 example or reference
-
-ANSWER:
-"""
-        elif preferred_version == 'DETAILED':
-            return f"""
-{version_instruction}
-
-QUESTION: {user_message}
-
-PROVIDE DETAILED ANSWER:
-- Comprehensive answer (2-3 paragraphs)
-- Multiple examples/references
-- Practical applications
-
-ANSWER:
-"""
-        else:  # ALL
-            return f"""
-{version_instruction}
-
-QUESTION: {user_message}
-
-PROVIDE ALL 3 VERSIONS:
-📌 SHORT: Direct answer (1-2 sentences)
-📖 MEDIUM: Expanded answer (1 paragraph) + 1 example
-📚 DETAILED: Comprehensive (2-3 paragraphs) + multiple examples + applications
-
-ANSWER:
-📌 SHORT VERSION:
-
-📖 MEDIUM VERSION:
-
-📚 DETAILED VERSION:
-"""
+Answer:"""
 
 
 import random

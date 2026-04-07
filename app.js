@@ -476,7 +476,12 @@ async function sendMessage() {
   const container = document.getElementById('chat-messages');
   const msgDiv = document.createElement('div');
   msgDiv.className = 'message user';
-  msgDiv.innerHTML = `<div class="message-label">You</div><div class="message-content">${formatContent(text)}</div>`;
+  const msgIndex = state.chatHistory[state.currentTopic].length;
+  msgDiv.innerHTML = `
+    <div class="message-label">You</div>
+    <div class="message-content">${formatContent(text)}</div>
+    <button class="message-bookmark" onclick="toggleBookmark(${msgIndex})" title="Bookmark">📌</button>
+  `;
   container.appendChild(msgDiv);
   container.scrollTop = container.scrollHeight;
 
@@ -503,7 +508,7 @@ async function sendMessage() {
       };
       // AbortSignal.timeout may not be supported in all browsers
       if (typeof AbortSignal.timeout === 'function') {
-        fetchOptions.signal = AbortSignal.timeout(30000);
+        fetchOptions.signal = AbortSignal.timeout(60000);
       }
       const res = await fetch(`${API_BASE}/api/chat`, fetchOptions);
       const data = await res.json();
@@ -538,9 +543,14 @@ async function sendMessage() {
 
     // Save and render AI reply
     state.chatHistory[state.currentTopic].push({ role: 'ai', content: aiReply });
+    const aiMsgIndex = state.chatHistory[state.currentTopic].length - 1;
     const aiMsgDiv = document.createElement('div');
     aiMsgDiv.className = 'message ai';
-    aiMsgDiv.innerHTML = `<div class="message-label">AI Mentor</div><div class="message-content">${formatContent(aiReply)}</div>`;
+    aiMsgDiv.innerHTML = `
+      <div class="message-label">AI Mentor</div>
+      <div class="message-content">${formatContent(aiReply)}</div>
+      <button class="message-bookmark" onclick="toggleBookmark(${aiMsgIndex})" title="Bookmark">📌</button>
+    `;
     container.appendChild(aiMsgDiv);
     container.scrollTop = container.scrollHeight;
 
@@ -876,6 +886,224 @@ function updateThemeToggleIcon(theme) {
     }
   }
 }
+
+// ============================================
+// SEARCH, BOOKMARKS, AND STATS FEATURES
+// ============================================
+
+async function toggleBookmark(messageIndex) {
+  const sessionId = state.sessionId;
+  const topic = state.currentTopic;
+  
+  try {
+    const response = await fetch(`${API_BASE}/api/bookmarks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'add',
+        message_index: messageIndex,
+        topic: topic,
+        session_id: sessionId
+      })
+    });
+    
+    const data = await response.json();
+    if (data.success) {
+      const btn = document.querySelectorAll('.message-bookmark')[messageIndex];
+      if (btn) btn.style.opacity = '0.5';  // Visual feedback
+    }
+  } catch (error) {
+    console.error('Bookmark error:', error);
+  }
+}
+
+function openSearchModal() {
+  document.getElementById('search-modal').style.display = 'flex';
+  document.getElementById('modal-overlay').style.display = 'block';
+  document.getElementById('search-input').focus();
+}
+
+function closeSearchModal() {
+  document.getElementById('search-modal').style.display = 'none';
+  document.getElementById('modal-overlay').style.display = 'none';
+}
+
+async function performSearch() {
+  const query = document.getElementById('search-input').value.trim();
+  if (!query || query.length < 2) {
+    alert('Search query must be at least 2 characters');
+    return;
+  }
+
+  const topic = state.currentTopic || 'java';
+  const sessionId = state.sessionId;
+
+  try {
+    const response = await fetch(`${API_BASE}/api/search?q=${encodeURIComponent(query)}&topic=${topic}&session_id=${sessionId}`);
+    const data = await response.json();
+
+    const resultsContainer = document.getElementById('search-results');
+    resultsContainer.innerHTML = '';
+
+    if (data.success && data.results && data.results.length > 0) {
+      data.results.forEach(item => {
+        const div = document.createElement('div');
+        div.className = `search-result-item ${item.role}`;
+        const role = item.role === 'user' ? 'You' : 'AI Mentor';
+        const content = item.content || 'No content';
+        div.innerHTML = `<strong>${role}:</strong> ${content.substring(0, 150)}${content.length > 150 ? '...' : ''}`;
+        resultsContainer.appendChild(div);
+      });
+    } else {
+      resultsContainer.innerHTML = `<p style="color: var(--text-muted); text-align: center; padding: 1.5rem;">No results found for "${query}"</p>`;
+    }
+  } catch (error) {
+    console.error('Search error:', error);
+    alert('Error searching chat history: ' + error.message);
+  }
+}
+
+function openBookmarksModal() {
+  document.getElementById('bookmarks-modal').style.display = 'flex';
+  document.getElementById('modal-overlay').style.display = 'block';
+  loadBookmarks();
+}
+
+function closeBookmarksModal() {
+  document.getElementById('bookmarks-modal').style.display = 'none';
+  document.getElementById('modal-overlay').style.display = 'none';
+}
+
+async function loadBookmarks() {
+  const topic = state.currentTopic || 'java';
+  const sessionId = state.sessionId;
+
+  try {
+    const response = await fetch(`${API_BASE}/api/bookmarks?topic=${topic}&session_id=${sessionId}`);
+    const data = await response.json();
+
+    const listContainer = document.getElementById('bookmarks-list');
+    listContainer.innerHTML = '';
+
+    if (data.success && data.bookmarks && data.bookmarks.length > 0) {
+      data.bookmarks.forEach(item => {
+        const div = document.createElement('div');
+        div.className = 'bookmark-item';
+        const date = new Date(item.bookmarked_at).toLocaleString();
+        const content = item.message && item.message.content ? item.message.content : 'No content';
+        div.innerHTML = `
+          <p>${content.substring(0, 200)}${content.length > 200 ? '...' : ''}</p>
+          <div class="bookmark-time">📌 Bookmarked: ${date}</div>
+        `;
+        listContainer.appendChild(div);
+      });
+    } else {
+      listContainer.innerHTML = '<p style="color: var(--text-muted); text-align: center; padding: 1.5rem;">No bookmarks yet. Click on messages to bookmark them!</p>';
+    }
+  } catch (error) {
+    console.error('Bookmarks error:', error);
+    const listContainer = document.getElementById('bookmarks-list');
+    listContainer.innerHTML = `<p style="color: var(--accent-danger); text-align: center;">Error loading bookmarks: ${error.message}</p>`;
+  }
+}
+
+function openStatsModal() {
+  document.getElementById('stats-modal').style.display = 'flex';
+  document.getElementById('modal-overlay').style.display = 'block';
+  loadStats();
+}
+
+function closeStatsModal() {
+  document.getElementById('stats-modal').style.display = 'none';
+  document.getElementById('modal-overlay').style.display = 'none';
+}
+
+async function loadStats() {
+  const topic = state.currentTopic || 'java';
+  const sessionId = state.sessionId;
+
+  try {
+    const response = await fetch(`${API_BASE}/api/stats/detailed?topic=${topic}&session_id=${sessionId}`);
+    const data = await response.json();
+
+    const statsContainer = document.getElementById('stats-display');
+    statsContainer.innerHTML = '';
+
+    if (data.success && data.session_stats) {
+      const stats = data.session_stats;
+      const html = `
+        <div class="stat-row">
+          <span class="stat-label">Total Interactions</span>
+          <span class="stat-value">${stats.total_interactions || 0}</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Questions Asked</span>
+          <span class="stat-value">${stats.user_questions || 0}</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Answers Received</span>
+          <span class="stat-value">${stats.ai_responses || 0}</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Total Characters</span>
+          <span class="stat-value">${stats.total_characters || 0}</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Avg Question Length</span>
+          <span class="stat-value">${stats.avg_question_length || 0} chars</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Avg Answer Length</span>
+          <span class="stat-value">${stats.avg_answer_length || 0} chars</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Level</span>
+          <span class="stat-value">Level ${Math.floor((data.xp || 0) / 100) + 1}</span>
+        </div>
+        <div class="stat-row">
+          <span class="stat-label">Bookmarks</span>
+          <span class="stat-value">${data.bookmarks_count || 0}</span>
+        </div>
+      `;
+      statsContainer.innerHTML = html;
+    } else {
+      // Show empty state with message
+      statsContainer.innerHTML = `
+        <div style="text-align: center; padding: 2rem; color: var(--text-muted);">
+          <p>No statistics available yet.</p>
+          <p style="font-size: 0.85rem;">Ask some questions to see statistics!</p>
+        </div>
+      `;
+    }
+  } catch (error) {
+    console.error('Stats error:', error);
+    const statsContainer = document.getElementById('stats-display');
+    statsContainer.innerHTML = `
+      <div style="text-align: center; padding: 2rem; color: var(--accent-danger);">
+        <p>Error loading statistics</p>
+        <p style="font-size: 0.85rem;">${error.message}</p>
+      </div>
+    `;
+  }
+}
+
+function closeAllModals() {
+  document.getElementById('search-modal').style.display = 'none';
+  document.getElementById('bookmarks-modal').style.display = 'none';
+  document.getElementById('stats-modal').style.display = 'none';
+  document.getElementById('modal-overlay').style.display = 'none';
+}
+
+// Attach event listeners to modal buttons
+document.addEventListener('DOMContentLoaded', () => {
+  const btnSearch = document.getElementById('btn-search');
+  const btnBookmarks = document.getElementById('btn-bookmarks');
+  const btnStats = document.getElementById('btn-stats');
+
+  if (btnSearch) btnSearch.addEventListener('click', openSearchModal);
+  if (btnBookmarks) btnBookmarks.addEventListener('click', openBookmarksModal);
+  if (btnStats) btnStats.addEventListener('click', openStatsModal);
+});
 
 // Initialize theme on page load
 window.addEventListener('DOMContentLoaded', () => {
